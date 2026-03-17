@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>True-Scale Solar System</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <canvas id="scene"></canvas>
+
+    <header class="topbar">
+      <div class="timescale">
+        <label class="timescale-label" for="timeScale">Time Rate</label>
+        <input id="timeScale" type="range" min="0" max="200" step="1" value="1" />
+        <input id="timeScaleNumber" type="number" min="0" max="200" step="1" value="1" aria-label="Time rate value" />
+        <button id="pauseBtn" class="icon-btn" type="button" aria-label="Pause">⏸</button>
+      </div>
+    </header>
+    <button id="fitBtn" class="fit-btn" type="button">Overview</button>
+
+    <aside id="focusPanel" class="focus-panel" aria-live="polite">
+      <div id="focusData">-</div>
+    </aside>
+
+    <div id="labelLayer" aria-hidden="true">
+      <svg id="labelLines"></svg>
+      <div id="labelItems"></div>
+    </div>
+
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

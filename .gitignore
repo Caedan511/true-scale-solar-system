@@ -1,0 +1,35 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Python cache / venv (for local test scripts)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node / package manager caches (if added later)
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Build / coverage / temp output
+dist/
+build/
+coverage/
+*.log
+.tmp/
+
+# Local test artifacts / screenshots
+artifacts/
+playwright-report/
+test-results/
+
+# Env files
+.env
+.env.*
+!.env.example

@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Small browser smoke test for the solar-system page."""
+"""Browser smoke test for the current solar-system UI."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import subprocess
 import time
 from pathlib import Path
 
 from playwright.async_api import async_playwright
-
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,25 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run smoke checks with Playwright.")
     parser.add_argument("--port", type=int, default=8020, help="Local HTTP port.")
-    parser.add_argument(
-        "--out",
-        type=Path,
-        default=ROOT / "artifacts" / "smoke",
-        help="Directory to store screenshots.",
-    )
     return parser.parse_args()
 
 
-async def run_browser_checks(
-    base_url: str, out_dir: Path
-) -> tuple[list[str], list[str], float, str | None, float, float]:
-    out_dir.mkdir(parents=True, exist_ok=True)
+async def run_browser_checks(base_url: str) -> dict:
     logs: list[str] = []
     page_errors: list[str] = []
-    max_target_error = 0.0
-    follow_key = None
-    final_camera_distance = 0.0
-    expected_focus_distance = 0.0
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
@@ -48,23 +35,61 @@ async def run_browser_checks(
         if not response or response.status != 200:
             raise RuntimeError(f"Page load failed, status={response.status if response else None}")
 
-        await page.wait_for_timeout(1800)
-        await page.wait_for_function(
-            "document.querySelectorAll('#planetSelect option').length >= 10",
-            timeout=20000,
+        await page.wait_for_timeout(1200)
+        await page.wait_for_function("() => !!window.__solarDebug", timeout=20000)
+
+        # Non-linear time-scale controls
+        await page.evaluate(
+            """
+            () => {
+              const slider = document.querySelector('#timeScale');
+              const number = document.querySelector('#timeScaleNumber');
+              if (!slider || !number) return;
+              slider.value = '0';
+              slider.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            """
         )
-        await page.screenshot(path=str(out_dir / "overview.png"), full_page=True)
+        await page.wait_for_timeout(80)
+        time_at_min = float(await page.input_value("#timeScaleNumber"))
 
-        await page.select_option("#planetSelect", "earth")
-        await page.click("#focusBtn")
+        await page.evaluate(
+            """
+            () => {
+              const slider = document.querySelector('#timeScale');
+              if (!slider) return;
+              slider.value = '1000';
+              slider.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            """
+        )
+        await page.wait_for_timeout(80)
+        time_at_max = float(await page.input_value("#timeScaleNumber"))
 
-        for _ in range(6):
-            await page.wait_for_timeout(500)
+        await page.evaluate(
+            """
+            () => {
+              const slider = document.querySelector('#timeScale');
+              if (!slider) return;
+              slider.value = '500';
+              slider.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            """
+        )
+        await page.wait_for_timeout(80)
+        time_at_mid = float(await page.input_value("#timeScaleNumber"))
+
+        # Focus-follow check
+        await page.evaluate("window.__solarDebug.focusBody('earth')")
+        max_target_error = 0.0
+        follow_key_during_focus = None
+
+        for _ in range(5):
+            await page.wait_for_timeout(220)
             metric = await page.evaluate(
                 """
                 () => {
-                  if (!window.__solarDebug) return null;
-                  const earth = window.__solarDebug.getBodyWorldPosition("earth");
+                  const earth = window.__solarDebug.getBodyWorldPosition('earth');
                   const state = window.__solarDebug.getCameraState();
                   if (!earth || !state) return null;
                   const dx = earth.x - state.target.x;
@@ -78,29 +103,51 @@ async def run_browser_checks(
                 """
             )
             if metric:
-                follow_key = metric["followTargetKey"]
+                follow_key_during_focus = metric["followTargetKey"]
                 max_target_error = max(max_target_error, float(metric["targetError"]))
 
-        final_state = await page.evaluate("window.__solarDebug.getCameraState()")
-        debug_earth = await page.evaluate("window.__solarDebug.getBodyDebug('earth')")
-        if final_state:
-            dx = float(final_state["camera"]["x"]) - float(final_state["target"]["x"])
-            dy = float(final_state["camera"]["y"]) - float(final_state["target"]["y"])
-            dz = float(final_state["camera"]["z"]) - float(final_state["target"]["z"])
-            final_camera_distance = (dx * dx + dy * dy + dz * dz) ** 0.5
-        if debug_earth:
-            expected_focus_distance = float(debug_earth["focusDistance"])
+        # Overview should clear focus-follow target
+        await page.evaluate("window.__solarDebug.fitOverview()")
+        await page.wait_for_timeout(1200)
+        state_after_overview = await page.evaluate("window.__solarDebug.getCameraState()")
+        follow_key_after_overview = state_after_overview["followTargetKey"] if state_after_overview else None
 
-        await page.screenshot(path=str(out_dir / "focus-earth.png"), full_page=True)
+        # Moon tidal lock should remain stable under high time rate
+        await page.evaluate(
+            """
+            () => {
+              const number = document.querySelector('#timeScaleNumber');
+              if (!number) return;
+              number.value = '30';
+              number.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            """
+        )
+        max_moon_tidal_error_deg = 0.0
+        for _ in range(3):
+            await page.wait_for_timeout(180)
+            sample = await page.evaluate("window.__solarDebug.getTidalLockError('moon')")
+            if sample:
+                max_moon_tidal_error_deg = max(max_moon_tidal_error_deg, float(sample["errorDeg"]))
+
         await browser.close()
 
-    return logs, page_errors, max_target_error, follow_key, final_camera_distance, expected_focus_distance
+    return {
+        "logs": logs,
+        "page_errors": page_errors,
+        "time_at_min": time_at_min,
+        "time_at_mid": time_at_mid,
+        "time_at_max": time_at_max,
+        "follow_key_during_focus": follow_key_during_focus,
+        "max_target_error": max_target_error,
+        "follow_key_after_overview": follow_key_after_overview,
+        "max_moon_tidal_error_deg": max_moon_tidal_error_deg,
+    }
 
 
 def main() -> int:
     args = parse_args()
     port = args.port
-    out_dir = args.out
     base_url = f"http://127.0.0.1:{port}"
 
     server = subprocess.Popen(
@@ -112,9 +159,7 @@ def main() -> int:
     time.sleep(1.0)
 
     try:
-        logs, page_errors, max_target_error, follow_key, final_camera_distance, expected_focus_distance = asyncio.run(
-            run_browser_checks(base_url, out_dir)
-        )
+        result = asyncio.run(run_browser_checks(base_url))
     finally:
         server.terminate()
         try:
@@ -122,31 +167,34 @@ def main() -> int:
         except subprocess.TimeoutExpired:
             server.kill()
 
-    print(f"[smoke] screenshots: {out_dir}")
-    print(f"[smoke] page errors: {len(page_errors)}")
-    for err in page_errors:
-        print(f"[pageerror] {err}")
+    print(json.dumps(result, indent=2, ensure_ascii=False))
 
-    print(f"[smoke] console lines: {len(logs)}")
-    for line in logs:
-        print(f"[console] {line}")
+    if result["page_errors"]:
+        print("[fail] page errors detected")
+        return 1
+    if abs(result["time_at_min"] - 0.1) > 0.01:
+        print("[fail] time slider min mapping is incorrect")
+        return 1
+    if abs(result["time_at_max"] - 1000) > 1.0:
+        print("[fail] time slider max mapping is incorrect")
+        return 1
+    if abs(result["time_at_mid"] - 10) > 0.5:
+        print("[fail] time slider midpoint should map near 10 for log-scale control")
+        return 1
+    if result["follow_key_during_focus"] != "earth":
+        print("[fail] focus-follow did not lock to earth")
+        return 1
+    if result["max_target_error"] > 1e-3:
+        print("[fail] camera target drifted too far from focused body")
+        return 1
+    if result["follow_key_after_overview"] is not None:
+        print("[fail] overview did not clear focus-follow target")
+        return 1
+    if result["max_moon_tidal_error_deg"] > 0.1:
+        print("[fail] moon tidal lock error is too large")
+        return 1
 
-    print(f"[smoke] follow target key: {follow_key}")
-    print(f"[smoke] max target error: {max_target_error:.8f}")
-    print(f"[smoke] final camera distance: {final_camera_distance:.8f}")
-    print(f"[smoke] expected focus distance: {expected_focus_distance:.8f}")
-
-    if page_errors:
-        return 1
-    if follow_key != "earth":
-        print("[fail] follow target did not lock to earth")
-        return 1
-    if max_target_error > 1e-3:
-        print("[fail] follow target drifted too far from selected body")
-        return 1
-    if final_camera_distance > max(0.002, expected_focus_distance * 6):
-        print("[fail] camera stayed too far from focused body")
-        return 1
+    print("[ok] smoke checks passed")
     return 0
 
 

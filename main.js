@@ -420,6 +420,8 @@ const pauseBtn = document.querySelector("#pauseBtn");
 const fitBtn = document.querySelector("#fitBtn");
 const focusPanel = document.querySelector("#focusPanel");
 const focusData = document.querySelector("#focusData");
+const focusPanelHideBtn = document.querySelector("#focusPanelHideBtn");
+const focusPanelShowBtn = document.querySelector("#focusPanelShowBtn");
 const labelLines = document.querySelector("#labelLines");
 const labelItems = document.querySelector("#labelItems");
 const OUTERMOST_SEMIMAJOR_AU = Math.max(...celestialData.map((body) => body.semiMajorAxisAu));
@@ -439,15 +441,18 @@ const textureLoader = new THREE.TextureLoader();
 const textureCache = new Map();
 const ringTextureCache = new Map();
 const TEXTURE_BASE = "./assets/textures";
+const IS_COARSE_POINTER = window.matchMedia("(pointer: coarse)").matches;
+const EARTH_SURFACE_TEXTURE = IS_COARSE_POINTER ? `${TEXTURE_BASE}/earth_2k.jpg` : `${TEXTURE_BASE}/earth.jpg`;
+const EARTH_CLOUD_TEXTURE = IS_COARSE_POINTER ? `${TEXTURE_BASE}/earth_clouds_2k.jpg` : `${TEXTURE_BASE}/earth_clouds.jpg`;
 const textureConfigByKey = {
   sun: { map: `${TEXTURE_BASE}/sun.jpg` },
   mercury: { map: `${TEXTURE_BASE}/mercury.jpg` },
   venus: { map: `${TEXTURE_BASE}/venus.jpg` },
   earth: {
-    map: `${TEXTURE_BASE}/earth.jpg`,
+    map: EARTH_SURFACE_TEXTURE,
     bumpMap: `${TEXTURE_BASE}/earth_bump.jpg`,
     specularMap: `${TEXTURE_BASE}/earth_spec.jpg`,
-    cloudMap: `${TEXTURE_BASE}/earth_clouds.jpg`
+    cloudMap: EARTH_CLOUD_TEXTURE
   },
   mars: { map: `${TEXTURE_BASE}/mars.jpg`, bumpMap: `${TEXTURE_BASE}/mars_bump.jpg` },
   jupiter: { map: `${TEXTURE_BASE}/jupiter.jpg` },
@@ -680,6 +685,8 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicD
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 const MAX_TEXTURE_ANISOTROPY = Math.max(1, Math.min(16, renderer.capabilities.getMaxAnisotropy()));
+const DEVICE_MAX_TEXTURE_SIZE = renderer.capabilities.maxTextureSize || 4096;
+const TARGET_TEXTURE_MAX_SIZE = Math.max(1024, Math.min(DEVICE_MAX_TEXTURE_SIZE, IS_COARSE_POINTER ? 2048 : DEVICE_MAX_TEXTURE_SIZE));
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = false;
@@ -769,6 +776,8 @@ const previousFollowTargetPosition = new THREE.Vector3();
 const followTargetDelta = new THREE.Vector3();
 let hoveredLabelKey = null;
 let hasPreviousFollowTarget = false;
+let focusPanelRequestedVisible = false;
+let focusPanelDismissedByUser = false;
 const focusDistanceBlend = {
   active: false,
   elapsed: 0,
@@ -1186,6 +1195,26 @@ function setupUI() {
   fitBtn.addEventListener("click", () => {
     fitWholeSystem();
   });
+
+  if (focusPanelHideBtn) {
+    focusPanelHideBtn.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+    });
+    focusPanelHideBtn.addEventListener("click", () => {
+      focusPanelDismissedByUser = true;
+      applyFocusPanelVisibility();
+    });
+  }
+
+  if (focusPanelShowBtn) {
+    focusPanelShowBtn.addEventListener("pointerdown", (event) => {
+      event.stopPropagation();
+    });
+    focusPanelShowBtn.addEventListener("click", () => {
+      focusPanelDismissedByUser = false;
+      applyFocusPanelVisibility();
+    });
+  }
 }
 
 function sliderToTimeScale(sliderValue) {
@@ -1489,9 +1518,25 @@ function renderFocusData(body) {
   setFocusPanelVisible(Boolean(followTargetKey) || body.key === "solarSystem");
 }
 
-function setFocusPanelVisible(visible) {
+function applyFocusPanelVisibility() {
   if (!focusPanel) return;
-  focusPanel.classList.toggle("visible", visible);
+  const showPanel = focusPanelRequestedVisible && !focusPanelDismissedByUser;
+  focusPanel.classList.toggle("visible", showPanel);
+  if (focusPanelHideBtn) {
+    focusPanelHideBtn.classList.toggle("visible", showPanel);
+  }
+  if (focusPanelShowBtn) {
+    focusPanelShowBtn.classList.toggle("visible", focusPanelRequestedVisible && focusPanelDismissedByUser);
+  }
+}
+
+function setFocusPanelVisible(visible) {
+  focusPanelRequestedVisible = Boolean(visible);
+  if (!focusPanelRequestedVisible) {
+    // When no focus panel is needed, reset manual hidden state for the next open.
+    focusPanelDismissedByUser = false;
+  }
+  applyFocusPanelVisibility();
 }
 
 function formatNumber(v) {
@@ -1582,22 +1627,68 @@ function makeBodyMaterial(body) {
   return material;
 }
 
+function getTextureDimensions(image) {
+  if (!image) return null;
+  const width = image.naturalWidth ?? image.videoWidth ?? image.width;
+  const height = image.naturalHeight ?? image.videoHeight ?? image.height;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+  return { width, height };
+}
+
+function downscaleTextureForDevice(texture) {
+  const dims = getTextureDimensions(texture?.image);
+  if (!dims) return;
+  const longestEdge = Math.max(dims.width, dims.height);
+  if (longestEdge <= TARGET_TEXTURE_MAX_SIZE) return;
+
+  const scale = TARGET_TEXTURE_MAX_SIZE / longestEdge;
+  const targetWidth = Math.max(1, Math.round(dims.width * scale));
+  const targetHeight = Math.max(1, Math.round(dims.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = targetWidth;
+  canvas.height = targetHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(texture.image, 0, 0, targetWidth, targetHeight);
+  texture.image = canvas;
+  texture.needsUpdate = true;
+}
+
+function applySurfaceTextureSettings(texture, options = { isColor: true }) {
+  texture.colorSpace = options.isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  texture.anisotropy = MAX_TEXTURE_ANISOTROPY;
+  // Clamp wrapping keeps NPOT textures valid on WebGL1 mobile GPUs.
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.magFilter = THREE.LinearFilter;
+
+  const dims = getTextureDimensions(texture?.image);
+  const canUseMipmaps =
+    Boolean(dims) && THREE.MathUtils.isPowerOfTwo(dims.width) && THREE.MathUtils.isPowerOfTwo(dims.height);
+  texture.generateMipmaps = canUseMipmaps;
+  texture.minFilter = canUseMipmaps ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
+}
+
 function loadSurfaceTexture(path, options = { isColor: true }) {
   if (!path) return null;
   if (textureCache.has(path)) return textureCache.get(path);
 
-  const texture = textureLoader.load(
+  let texture = null;
+  texture = textureLoader.load(
     path,
-    () => {},
+    () => {
+      downscaleTextureForDevice(texture);
+      applySurfaceTextureSettings(texture, options);
+    },
     undefined,
     () => {
       textureCache.delete(path);
     }
   );
-  texture.colorSpace = options.isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  texture.anisotropy = MAX_TEXTURE_ANISOTROPY;
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.ClampToEdgeWrapping;
+  applySurfaceTextureSettings(texture, options);
   textureCache.set(path, texture);
   return texture;
 }
@@ -2837,9 +2928,15 @@ window.__solarDebug = {
     const body = bodyMap.get(key);
     if (!body?.mesh?.material) return null;
     const material = body.mesh.material;
+    const map = material.map ?? null;
+    const mapDims = getTextureDimensions(map?.image);
     const cloudMaterial = body.cloudMesh?.material ?? null;
     return {
       type: material.type,
+      mapWidth: mapDims?.width ?? null,
+      mapHeight: mapDims?.height ?? null,
+      mapWrapS: map?.wrapS ?? null,
+      mapWrapT: map?.wrapT ?? null,
       hasSpecularMap: Boolean(material.specularMap),
       hasRoughnessMap: Boolean(material.roughnessMap),
       hasAtmosphere: Boolean(body.atmosphereMesh),
